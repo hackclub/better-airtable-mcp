@@ -215,7 +215,7 @@ func (h *Handler) handlePost(w http.ResponseWriter, r *http.Request) {
 	startedAt := time.Now()
 	if request.Method == "initialize" {
 		appsUI := clientSupportsApps(request.Params)
-		session, err := h.sessions.CreateWithApps(currentSessionOwnerID(ctx), appsUI)
+		session, err := h.sessions.Create(currentSessionOwnerID(ctx), appsUI)
 		if err != nil {
 			logx.Event(ctx, "mcp", "mcp.session.create_failed",
 				"rpc_method", request.Method,

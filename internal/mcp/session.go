@@ -42,16 +42,6 @@ func NewSessionManager() *SessionManager {
 	}
 }
 
-func (m *SessionManager) Create(ownerID string) (Session, error) {
-	return m.create(ownerID, false)
-}
-
-// CreateWithApps creates a session and records whether its client supports
-// MCP Apps.
-func (m *SessionManager) CreateWithApps(ownerID string, appsUI bool) (Session, error) {
-	return m.create(ownerID, appsUI)
-}
-
 // Get returns a live session without refreshing its idle timer.
 func (m *SessionManager) Get(id string) (Session, bool) {
 	m.mu.Lock()
@@ -60,7 +50,9 @@ func (m *SessionManager) Get(id string) (Session, bool) {
 	return session, ok
 }
 
-func (m *SessionManager) create(ownerID string, appsUI bool) (Session, error) {
+// Create creates a session and records whether its client declared MCP Apps
+// support at initialize.
+func (m *SessionManager) Create(ownerID string, appsUI bool) (Session, error) {
 	id, err := newSessionID()
 	if err != nil {
 		return Session{}, err
