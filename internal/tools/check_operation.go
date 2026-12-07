@@ -29,6 +29,7 @@ func (CheckOperationTool) Definition() mcp.ToolDefinition {
 	return mcp.ToolDefinition{
 		Name:        "check_operation",
 		Description: "Check the status of a pending sync or mutation operation.",
+		Meta:        approvalAppToolMeta(),
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

@@ -113,7 +113,7 @@ func main() {
 		)
 	}
 
-	mcpHandler := mcp.NewHandler("better-airtable-mcp", "0.1.0", tools.NewCatalog(cfg, toolRuntime))
+	mcpHandler := mcp.NewHandler("better-airtable-mcp", "0.1.0", tools.NewCatalog(cfg, toolRuntime), mcp.WithResources(tools.NewResources()...))
 	middleware := oauth.NewMiddleware(store, cfg.BaseURLString()+"/.well-known/oauth-protected-resource")
 	mux.Handle("/mcp", logx.Route("/mcp", middleware.RequireBearer(mcpHandler)))
 

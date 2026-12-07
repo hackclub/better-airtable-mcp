@@ -266,7 +266,7 @@ func SummarizeToolArguments(toolName string, raw json.RawMessage) map[string]any
 			summary["record_count"] = totalRecords
 			summary["operations"] = operationSummaries
 		}
-	case "check_operation":
+	case "check_operation", "get_operation", "approve_operation", "reject_operation":
 		if operationID := stringValue(payload["operation_id"]); operationID != "" {
 			if strings.HasPrefix(operationID, "sync_") {
 				summary["sync_operation_id"] = operationID

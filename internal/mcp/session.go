@@ -21,6 +21,9 @@ type Session struct {
 	OwnerID    string
 	CreatedAt  time.Time
 	LastSeenAt time.Time
+	// AppsUI records that the client declared MCP Apps support at
+	// initialize. App-only tools are exposed only on such sessions.
+	AppsUI bool
 }
 
 type SessionManager struct {
@@ -40,6 +43,24 @@ func NewSessionManager() *SessionManager {
 }
 
 func (m *SessionManager) Create(ownerID string) (Session, error) {
+	return m.create(ownerID, false)
+}
+
+// CreateWithApps creates a session and records whether its client supports
+// MCP Apps.
+func (m *SessionManager) CreateWithApps(ownerID string, appsUI bool) (Session, error) {
+	return m.create(ownerID, appsUI)
+}
+
+// Get returns a live session without refreshing its idle timer.
+func (m *SessionManager) Get(id string) (Session, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	session, ok := m.sessions[id]
+	return session, ok
+}
+
+func (m *SessionManager) create(ownerID string, appsUI bool) (Session, error) {
 	id, err := newSessionID()
 	if err != nil {
 		return Session{}, err
@@ -50,6 +71,7 @@ func (m *SessionManager) Create(ownerID string) (Session, error) {
 		OwnerID:    ownerID,
 		CreatedAt:  m.now().UTC(),
 		LastSeenAt: m.now().UTC(),
+		AppsUI:     appsUI,
 	}
 
 	m.mu.Lock()

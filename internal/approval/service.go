@@ -544,6 +544,17 @@ func (s *Service) GetOperation(ctx context.Context, operationID string) (Operati
 	return view, nil
 }
 
+// OperationOwner returns the ID of the user who staged an operation. MCP
+// callers use it to keep one user's session from reading or resolving
+// another user's operation.
+func (s *Service) OperationOwner(ctx context.Context, operationID string) (string, error) {
+	operation, err := s.store.GetPendingOperation(ctx, operationID)
+	if err != nil {
+		return "", err
+	}
+	return operation.UserID, nil
+}
+
 func (s *Service) Approve(ctx context.Context, operationID string) (OperationView, error) {
 	operation, err := s.store.GetPendingOperation(ctx, operationID)
 	if err != nil {

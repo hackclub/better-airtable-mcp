@@ -12,6 +12,8 @@ A better way to use Airtable with AI agents! The big features:
 2. Create a new Connector titled **Airtable** with this URL: https://better-airtable-mcp.hackclub.com/mcp
 3. Set permissions to "Always Allow" - `better-airtable-mcp` has an approval flow built-in and will prompt you in a web interface before it creates, modifies, or deletes records, or changes your base's schema
 
+In clients that support [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) (for example T3 Code), the approval shows up as an interactive card right in the chat: review the change, then press Approve or Reject without leaving the conversation. The browser approval link keeps working everywhere.
+
 ![Google Chrome](https://github.com/user-attachments/assets/5c463e4d-33ad-4f76-973c-a1437c3abfcb)
 
 ---
@@ -27,6 +29,7 @@ This repository is being implemented from `SPEC.md`. The current implementation 
 - Restart-safe sync restoration and startup cleanup of stale DuckDB files
 - MCP tools for `list_bases`, `list_schema`, `query`, `sync`, `mutate`, `manage_schema`, and `check_operation`
 - Human approval flow with a bundled React/Vite approval SPA
+- MCP Apps (`io.modelcontextprotocol/ui`) inline approval card at `ui://better-airtable/approval`, served through `resources/read` and driven by app-only `get_operation` / `approve_operation` / `reject_operation` tools (see `SPEC.md` §5.3a)
 - Go unit and integration tests plus frontend unit tests
 
 ## Toolchain

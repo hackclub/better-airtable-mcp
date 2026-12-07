@@ -44,6 +44,9 @@ type ApprovalService interface {
 	PrepareMutation(ctx context.Context, userID string, request approval.MutationRequest) (approval.PreparedMutation, error)
 	PrepareSchemaMutation(ctx context.Context, userID string, request approval.SchemaMutationRequest) (approval.PreparedMutation, error)
 	GetOperation(ctx context.Context, operationID string) (approval.OperationView, error)
+	OperationOwner(ctx context.Context, operationID string) (string, error)
+	Approve(ctx context.Context, operationID string) (approval.OperationView, error)
+	Reject(ctx context.Context, operationID string) (approval.OperationView, error)
 }
 
 type Runtime struct {

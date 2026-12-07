@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -131,5 +132,17 @@ func TestEventSummaryKeepsEventAndPutsSummaryInMessage(t *testing.T) {
 	}
 	if got := entry["tool_name"]; got != "query" {
 		t.Fatalf("tool_name = %#v", got)
+	}
+}
+
+func TestSummarizeToolArgumentsHashesApprovalAppOperationIDs(t *testing.T) {
+	for _, tool := range []string{"get_operation", "approve_operation", "reject_operation"} {
+		summary := SummarizeToolArguments(tool, json.RawMessage(`{"operation_id":"op_secretcapability"}`))
+		if summary["approval_operation_id_hash"] != ApprovalOperationIDHash("op_secretcapability") {
+			t.Fatalf("%s: expected a hashed operation id, got %#v", tool, summary)
+		}
+		if strings.Contains(fmt.Sprint(summary), "op_secretcapability") {
+			t.Fatalf("%s: summary leaked the operation id: %#v", tool, summary)
+		}
 	}
 }

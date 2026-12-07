@@ -125,7 +125,7 @@ The MCP-facing OAuth provider issues tokens that are separate from the Airtable 
 
 ## 3. MCP Tool Surface
 
-Six tools, designed to minimize context pollution while giving agents full power.
+Seven model-visible tools, designed to minimize context pollution while giving agents full power. Three more app-only tools (`get_operation`, `approve_operation`, `reject_operation`) exist only for the inline MCP Apps approval card and are never offered to the model (§5.3a).
 
 ### 3.1 `list_bases`
 
@@ -932,6 +932,37 @@ The same embedded React/Vite bundle also exposes a lightweight MCP debugging pag
 - Each tool card shows the tool name, description, input schema, editable JSON arguments, and the full raw response from `tools/call`
 - MCP sessions are in-memory, so a server restart or hot reload invalidates them; if a tool call returns `session was not found`, the page should reinitialize the MCP session once and retry that tool call
 
+### 5.3a Inline Approval Card (MCP Apps)
+
+Hosts that implement MCP Apps (`io.modelcontextprotocol/ui`, protocol `2026-01-26`), such as T3 Code, render the approval inline in the chat instead of only linking to `/approve/{operation_id}`.
+
+**Discovery:**
+- `initialize` advertises the `resources` capability and `capabilities.extensions["io.modelcontextprotocol/ui"] = {"mimeTypes": ["text/html;profile=mcp-app"]}`.
+- `mutate`, `manage_schema`, and `check_operation` carry `_meta.ui.resourceUri = "ui://better-airtable/approval"` in `tools/list`. They stay model-visible and unchanged in behavior: `mutate` and `manage_schema` only ever stage an operation.
+- `resources/list` lists the card; `resources/read` on `ui://better-airtable/approval` returns one self-contained HTML document (`mimeType: "text/html;profile=mcp-app"`, about 270 KB, hard limit 5 MiB) with `_meta.ui.prefersBorder: true`. It declares no `csp` domains: the card makes no network requests of its own. An unknown URI returns JSON-RPC error `-32002`.
+
+**App-only tools.** The card reads and resolves operations through three tools with `_meta.ui.visibility: ["app"]`, which the host proxies over the user's existing MCP session:
+
+| Tool | Purpose |
+|---|---|
+| `get_operation` | Full `OperationView` (the same JSON as `GET /api/operations/{id}`) under `structuredContent.operation` |
+| `approve_operation` | Approve and execute; returns the resulting view |
+| `reject_operation` | Reject; returns the resulting view |
+
+Rules:
+- The MCP Apps spec requires hosts to keep app-only tools out of the model's tool list. As a second guard, the server lists and accepts these tools only on sessions whose `initialize` declared the MCP Apps extension with the HTML profile. Any other client gets `unknown tool`, so a model on a non-Apps client never has a tool that resolves an operation.
+- Each call requires the authenticated MCP user to own the operation (the same rule as `check_operation`); another user's operation reads as `operation was not found`.
+- `approve_operation`/`reject_operation` on an operation that is no longer `pending_approval` (already approved, rejected, executing, or expired) return `isError: true` with the current view and never re-execute. Concurrent approvals still go through the service's compare-and-swap, so a mutation runs at most once.
+
+**Card behavior (`frontend/src/mcp-app/`):**
+- Connects with `ui/initialize`, then `ui/notifications/initialized`; applies `hostContext.theme`, `hostContext.styles.variables`, and host fonts, with Airtable-palette fallbacks for light and dark.
+- On `ui/notifications/tool-result` with an `op_` operation ID it calls `get_operation` and renders the status badge with expiry countdown, summary, base, change type (create/update/delete records or schema change), any error, the same record diff / create / delete / schema previews as the approval page, and Approve / Reject buttons. A `sync_` result renders one status line; a staging error renders its message.
+- Approve/Reject update the card in place with the execution result or rejection, then send `ui/update-model-context` so the conversation learns the outcome; `check_operation` reports the same state.
+- **Open in browser** sends `ui/open-link` with the operation's `/approve/{operation_id}` URL. Airtable links in the preview open the same way.
+- Reports its height with `ui/notifications/size-changed` (ResizeObserver), and refreshes a pending operation when the view regains focus or reaches its expiry time.
+
+The standalone `/approve/{operation_id}` page and `/api/operations/*` endpoints are unchanged and remain the path for clients without MCP Apps.
+
 ### 5.4 Approval Persistence (Postgres)
 
 ```sql
@@ -1082,7 +1113,7 @@ CREATE TABLE oauth_clients (
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/mcp` | MCP Streamable HTTP endpoint (all JSON-RPC) |
+| POST | `/mcp` | MCP Streamable HTTP endpoint (all JSON-RPC, including `resources/list` and `resources/read` for the MCP Apps approval card, §5.3a) |
 | GET | `/mcp` | SSE stream for server-initiated messages |
 
 ### 7.2 OAuth (MCP-facing)
@@ -1139,7 +1170,8 @@ better-airtable-mcp/
 │       └── main.go              # Entrypoint
 ├── internal/
 │   ├── approval/
-│   │   ├── assets.go            # Embedded approval/debug frontend assets
+│   │   ├── assets.go            # Embedded approval/debug frontend assets and the MCP Apps card
+│   │   ├── mcpapp/mcp-app.html  # Built single-file MCP Apps approval card (committed)
 │   │   ├── handler.go           # Approval page and approval API handlers
 │   │   └── service.go           # Approval lifecycle, execution, and expiry
 │   ├── config/
@@ -1163,6 +1195,7 @@ better-airtable-mcp/
 │   │   └── sanitize.go          # Privacy-safe log sanitizers and summarizers
 │   ├── mcp/
 │   │   ├── handler.go           # Streamable HTTP handler and JSON-RPC dispatch
+│   │   ├── resources.go         # resources/list + resources/read and MCP Apps constants
 │   │   ├── session.go           # MCP session management and expiry
 │   │   └── tools.go             # Tool catalog exposure and invocation plumbing
 │   ├── oauth/
@@ -1176,6 +1209,7 @@ better-airtable-mcp/
 │   │   ├── manager.go           # Per-base sync worker lifecycle and coordination
 │   │   └── service.go           # Snapshot sync execution and DuckDB writes
 │   └── tools/
+│       ├── approval_app.go      # App-only get/approve/reject_operation tools + approval card resource
 │       ├── auth.go              # Tool auth gating and capability checks
 │       ├── catalog.go           # MCP tool catalog definitions
 │       ├── check_operation.go   # check_operation tool
@@ -1193,6 +1227,7 @@ better-airtable-mcp/
 │   ├── src/
 │   │   ├── App.tsx              # Approval page SPA
 │   │   ├── McpDebugPage.tsx     # Embedded MCP debugging page
+│   │   ├── mcp-app/             # MCP Apps inline approval card (bridge + McpApp)
 │   │   ├── components/
 │   │   │   ├── RecordTable.tsx  # Table view for creates
 │   │   │   ├── DiffView.tsx     # Old -> new diff for updates
@@ -1201,8 +1236,10 @@ better-airtable-mcp/
 │   │   ├── main.tsx             # Vite entrypoint
 │   │   ├── styles.css           # Frontend styling
 │   │   └── types.ts             # Shared frontend types
+│   ├── mcp-app.html             # MCP Apps card entry
 │   ├── package.json
-│   └── vite.config.ts
+│   ├── vite.config.ts
+│   └── vite.mcp-app.config.ts   # Single-file build of the MCP Apps card
 ├── Dockerfile
 ├── docker-compose.yml           # Local dev (Postgres + app)
 ├── README.md                    # Also serves as the landing page

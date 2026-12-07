@@ -15,6 +15,7 @@ RUN go mod download
 
 COPY . .
 COPY --from=frontend-build /src/internal/approval/dist ./internal/approval/dist
+COPY --from=frontend-build /src/internal/approval/mcpapp ./internal/approval/mcpapp
 
 RUN go build -ldflags="-s -w" -o /out/better-airtable-mcp ./cmd/server
 

@@ -1,0 +1,140 @@
+/* Inline MCP Apps approval card. Loaded after styles.css: it re-points the
+   Airtable --c-* tokens at the host's standard theme variables
+   (--color-*, --font-*, --border-radius-*), falling back to the Airtable
+   palette, so the card sits naturally inside a light or dark chat. The host
+   sets its variables inline on <html>, which wins over these :root rules. */
+
+:root {
+  --c-surface: var(--color-background-primary, #ffffff);
+  --c-bg: var(--color-background-secondary, #f6f8fc);
+  --c-fill: var(--color-background-tertiary, #f2f4f8);
+  --c-fill-hover: var(--color-background-secondary, #e5e9f0);
+  --c-border: var(--color-border-primary, rgba(0, 0, 0, 0.1));
+  --c-border-subtle: var(--color-border-secondary, rgba(0, 0, 0, 0.05));
+  --c-text: var(--color-text-primary, #1d1f25);
+  --c-muted: var(--color-text-secondary, #616670);
+  --c-faint: var(--color-text-tertiary, #979aa0);
+  --c-chip: #f9f9f9;
+  --c-link-chip: #e9eef9;
+  --c-link-chip-hover: #dce4f3;
+  --radius-lg: var(--border-radius-md, 6px);
+  background: transparent;
+}
+
+/* Dark fallbacks for hosts that report a dark theme without variables. */
+:root[data-theme="dark"] {
+  --c-surface: var(--color-background-primary, #1f2023);
+  --c-bg: var(--color-background-secondary, #18191b);
+  --c-fill: var(--color-background-tertiary, #2a2c30);
+  --c-fill-hover: var(--color-background-secondary, #34363b);
+  --c-border: var(--color-border-primary, rgba(255, 255, 255, 0.14));
+  --c-border-subtle: var(--color-border-secondary, rgba(255, 255, 255, 0.07));
+  --c-border-strong: #6b6e75;
+  --c-text: var(--color-text-primary, #eceef2);
+  --c-muted: var(--color-text-secondary, #a9adb6);
+  --c-faint: var(--color-text-tertiary, #7d818a);
+  --c-grid-line: #34363b;
+  --c-grid-header: #26282c;
+  --c-grid-header-border: #3a3d42;
+  --c-grid-hover: #26282c;
+  --c-link: #6ea8ff;
+  --c-blue: #2f7ff0;
+  --c-blue-hover: #4b92f5;
+  --c-blue-text: #8bb8ff;
+  --c-blue-tint: #1c2a44;
+  --c-blue-tint2: #24375a;
+  --c-red-text: #ff8fa3;
+  --c-red-tint: #3a1a22;
+  --c-green-text: #7fd88a;
+  --c-green-tint: #16301b;
+  --c-amber-text: #f2c46d;
+  --c-amber-tint: #3a2c12;
+  --c-chip: #26282c;
+  --c-link-chip: #26324a;
+  --c-link-chip-hover: #2f3d5a;
+}
+
+body {
+  min-height: 0;
+  background: transparent;
+  color: var(--c-text);
+  overflow-x: hidden;
+}
+
+.rev-chip {
+  background: var(--c-chip);
+}
+.at-link {
+  background: var(--c-link-chip);
+}
+a.at-link:hover {
+  background: var(--c-link-chip-hover);
+}
+
+.app-root {
+  /* Measured for ui/notifications/size-changed: no margins outside it. */
+  display: flow-root;
+}
+
+.app-shell {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  min-width: 0;
+}
+
+/* The host draws the outer border (prefersBorder), so the summary card is
+   flat inside it; preview cards keep their own borders. */
+.app-card {
+  border: none;
+  box-shadow: none;
+  padding: var(--space-1) var(--space-1) var(--space-2);
+  background: transparent;
+}
+
+.app-card h1 {
+  font-size: 15px;
+}
+
+.preview-card {
+  padding: var(--space-4);
+  box-shadow: none;
+}
+
+.app-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.app-header-row .status-banner {
+  flex: 0 1 auto;
+}
+
+.app-open-link {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  border: none;
+  background: none;
+  padding: 2px 0;
+  color: var(--c-link);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.app-open-link:hover {
+  text-decoration: underline;
+}
+
+.app-banner {
+  margin-top: var(--space-3);
+}
+
+.app-action-row {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+}

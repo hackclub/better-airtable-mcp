@@ -21,6 +21,8 @@ type Handler struct {
 	serverVersion string
 	tools         []Tool
 	toolIndex     map[string]Tool
+	resources     []Resource
+	resourceIndex map[string]Resource
 	sessions      *SessionManager
 	heartbeat     time.Duration
 	toolTimeout   time.Duration
@@ -57,22 +59,48 @@ type toolCallParams struct {
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 }
 
-func NewHandler(serverName, serverVersion string, tools []Tool) *Handler {
+// Option configures a Handler.
+type Option func(*Handler)
+
+// WithResources registers static resources served by resources/list and
+// resources/read. Registering any resource advertises the resources
+// capability. A resource over AppsMaxResourceBytes panics at startup.
+func WithResources(resources ...Resource) Option {
+	return func(h *Handler) {
+		for _, resource := range resources {
+			if len(resource.Text) > AppsMaxResourceBytes {
+				panic(fmt.Sprintf("mcp resource %s is %d bytes, over the %d byte limit", resource.URI, len(resource.Text), AppsMaxResourceBytes))
+			}
+			if _, exists := h.resourceIndex[resource.URI]; exists {
+				panic("mcp resource registered twice: " + resource.URI)
+			}
+			h.resources = append(h.resources, resource)
+			h.resourceIndex[resource.URI] = resource
+		}
+	}
+}
+
+func NewHandler(serverName, serverVersion string, tools []Tool, options ...Option) *Handler {
 	index := make(map[string]Tool, len(tools))
 	for _, tool := range tools {
 		definition := tool.Definition()
 		index[definition.Name] = tool
 	}
 
-	return &Handler{
+	h := &Handler{
 		serverName:    serverName,
 		serverVersion: serverVersion,
 		tools:         tools,
 		toolIndex:     index,
+		resourceIndex: make(map[string]Resource),
 		sessions:      NewSessionManager(),
 		heartbeat:     25 * time.Second,
 		toolTimeout:   DefaultToolCallTimeout,
 	}
+	for _, option := range options {
+		option(h)
+	}
+	return h
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -186,7 +214,8 @@ func (h *Handler) handlePost(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	startedAt := time.Now()
 	if request.Method == "initialize" {
-		session, err := h.sessions.Create(currentSessionOwnerID(ctx))
+		appsUI := clientSupportsApps(request.Params)
+		session, err := h.sessions.CreateWithApps(currentSessionOwnerID(ctx), appsUI)
 		if err != nil {
 			logx.Event(ctx, "mcp", "mcp.session.create_failed",
 				"rpc_method", request.Method,
@@ -200,6 +229,7 @@ func (h *Handler) handlePost(w http.ResponseWriter, r *http.Request) {
 		ctx = WithSessionID(ctx, session.ID)
 		logx.Event(ctx, "mcp", "mcp.session.created",
 			"mcp_session_id", session.ID,
+			"apps_ui", appsUI,
 		)
 	} else {
 		sessionID, ok := h.touchSession(w, r)
@@ -285,13 +315,25 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) dispatch(ctx context.Context, request rpcRequest) (any, *rpcError) {
 	switch request.Method {
 	case "initialize":
+		capabilities := map[string]any{
+			"tools": map[string]any{
+				"listChanged": false,
+			},
+		}
+		if len(h.resources) > 0 {
+			capabilities["resources"] = map[string]any{
+				"listChanged": false,
+				"subscribe":   false,
+			}
+			capabilities["extensions"] = map[string]any{
+				AppsExtensionID: map[string]any{
+					"mimeTypes": []string{AppsMIMEType},
+				},
+			}
+		}
 		return map[string]any{
 			"protocolVersion": "2025-11-25",
-			"capabilities": map[string]any{
-				"tools": map[string]any{
-					"listChanged": false,
-				},
-			},
+			"capabilities":    capabilities,
 			"serverInfo": map[string]string{
 				"name":    h.serverName,
 				"version": h.serverVersion,
@@ -300,12 +342,43 @@ func (h *Handler) dispatch(ctx context.Context, request rpcRequest) (any, *rpcEr
 	case "notifications/initialized":
 		return nil, nil
 	case "tools/list":
+		appsUI := h.sessionSupportsApps(ctx)
 		definitions := make([]ToolDefinition, 0, len(h.tools))
 		for _, tool := range h.tools {
-			definitions = append(definitions, tool.Definition())
+			definition := tool.Definition()
+			if definition.AppOnly() && !appsUI {
+				continue
+			}
+			definitions = append(definitions, definition)
 		}
 
 		return map[string]any{"tools": definitions}, nil
+	case "resources/list":
+		entries := make([]resourceListEntry, 0, len(h.resources))
+		for _, resource := range h.resources {
+			entries = append(entries, resource.listEntry())
+		}
+		return map[string]any{"resources": entries}, nil
+	case "resources/templates/list":
+		return map[string]any{"resourceTemplates": []any{}}, nil
+	case "resources/read":
+		var params resourceReadParams
+		if err := decodeParams(request.Params, &params); err != nil {
+			return nil, &rpcError{Code: -32602, Message: err.Error()}
+		}
+		if params.URI == "" {
+			return nil, &rpcError{Code: -32602, Message: "resources/read requires a uri"}
+		}
+		resource, ok := h.resourceIndex[params.URI]
+		if !ok {
+			return nil, &rpcError{Code: resourceNotFoundCode, Message: "resource not found"}
+		}
+		return map[string]any{"contents": []resourceContents{{
+			URI:      resource.URI,
+			MIMEType: resource.MIMEType,
+			Text:     resource.Text,
+			Meta:     resource.Meta,
+		}}}, nil
 	case "tools/call":
 		var params toolCallParams
 		if err := decodeParams(request.Params, &params); err != nil {
@@ -316,7 +389,9 @@ func (h *Handler) dispatch(ctx context.Context, request rpcRequest) (any, *rpcEr
 		}
 
 		tool, ok := h.toolIndex[params.Name]
-		if !ok {
+		// App-only tools do not exist for clients that never declared MCP
+		// Apps support: such a client would show them to the model.
+		if !ok || (tool.Definition().AppOnly() && !h.sessionSupportsApps(ctx)) {
 			return ErrorResult(fmt.Sprintf("unknown tool %q", params.Name), nil), nil
 		}
 
@@ -337,6 +412,17 @@ func (h *Handler) dispatch(ctx context.Context, request rpcRequest) (any, *rpcEr
 	default:
 		return nil, &rpcError{Code: -32601, Message: "method not found"}
 	}
+}
+
+// sessionSupportsApps reports whether the request's session declared MCP
+// Apps support at initialize.
+func (h *Handler) sessionSupportsApps(ctx context.Context) bool {
+	sessionID, ok := SessionIDFromContext(ctx)
+	if !ok {
+		return false
+	}
+	session, ok := h.sessions.Get(sessionID)
+	return ok && session.AppsUI
 }
 
 func toolTimeoutMessage(toolName string, timeout time.Duration) string {

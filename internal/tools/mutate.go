@@ -98,6 +98,7 @@ func (MutateTool) Definition() mcp.ToolDefinition {
 	return mcp.ToolDefinition{
 		Name:        "mutate",
 		Description: "Request a record mutation, subject to human approval.",
+		Meta:        approvalAppToolMeta(),
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

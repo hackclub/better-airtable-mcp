@@ -17,9 +17,10 @@ jobs:
         run: npm --prefix frontend run build
       - name: Fail if committed dist is stale
         run: |
-          if ! git diff --quiet -- internal/approval/dist; then
-            echo "internal/approval/dist is out of date. Run 'npm --prefix frontend run build' and commit the result."
-            git --no-pager diff --stat -- internal/approval/dist
+          if ! git diff --quiet -- internal/approval/dist internal/approval/mcpapp || [ -n "$(git status --porcelain -- internal/approval/dist internal/approval/mcpapp)" ]; then
+            echo "internal/approval/dist or internal/approval/mcpapp is out of date. Run 'npm --prefix frontend run build' and commit the result."
+            git --no-pager diff --stat -- internal/approval/dist internal/approval/mcpapp
+            git status --short -- internal/approval/dist internal/approval/mcpapp
             exit 1
           fi
 

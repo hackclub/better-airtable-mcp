@@ -11,6 +11,18 @@ import (
 //go:embed dist
 var embeddedAssets embed.FS
 
+// mcpAppHTML is the self-contained MCP Apps approval card, built by
+// `npm --prefix frontend run build` from frontend/mcp-app.html.
+//
+//go:embed mcpapp/mcp-app.html
+var mcpAppHTML string
+
+// MCPAppHTML returns the single-file HTML document served at the
+// ui://better-airtable/approval MCP resource.
+func MCPAppHTML() string {
+	return mcpAppHTML
+}
+
 func approvalAssetFS() fs.FS {
 	assets, err := fs.Sub(embeddedAssets, "dist")
 	if err != nil {

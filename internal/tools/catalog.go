@@ -1,5 +1,7 @@
 // Package tools implements the MCP tool surface: list_bases, list_schema,
-// query, sync, mutate, manage_schema, and check_operation.
+// query, sync, mutate, manage_schema, and check_operation, plus the app-only
+// get_operation, approve_operation, and reject_operation tools that the
+// inline MCP Apps approval card calls.
 package tools
 
 import (
@@ -16,5 +18,8 @@ func NewCatalog(cfg config.Config, runtime *Runtime) []mcp.Tool {
 		NewSchemaMutateTool(runtime),
 		NewSyncTool(runtime),
 		NewCheckOperationTool(runtime),
+		NewGetOperationTool(runtime),
+		NewApproveOperationTool(runtime),
+		NewRejectOperationTool(runtime),
 	}
 }

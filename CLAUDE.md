@@ -18,9 +18,10 @@ the integration test lane on every push and PR.
 
 ## Gotchas
 
-- `internal/approval/dist` is a **committed build artifact**. After editing
+- `internal/approval/dist` and `internal/approval/mcpapp` (the single-file
+  MCP Apps approval card) are **committed build artifacts**. After editing
   `frontend/src`, run `npm --prefix frontend run build` and commit the
-  regenerated bundle — CI fails if it is stale.
+  regenerated bundles — CI fails if either is stale.
 - Tests that start embedded Postgres are tagged `//go:build integration`
   (slow; downloads Postgres on first run). Fast lane: `go test -short ./...`.
   Integration lane: `mise run test:integration`. **Every new test that needs
@@ -37,7 +38,7 @@ the integration test lane on every push and PR.
 
 - `cmd/server` — entry point, HTTP wiring
 - `internal/mcp` — MCP JSON-RPC endpoint and session lifecycle
-- `internal/tools` — MCP tool implementations (list_bases, list_schema, query, sync, mutate, manage_schema, check_operation)
+- `internal/tools` — MCP tool implementations (list_bases, list_schema, query, sync, mutate, manage_schema, check_operation, plus app-only get/approve/reject_operation for the MCP Apps card)
 - `internal/sync` — continuous Airtable→DuckDB sync workers
 - `internal/duckdb` — per-base DuckDB cache store
 - `internal/oauth` — OAuth provider for MCP clients, chained to Airtable OAuth

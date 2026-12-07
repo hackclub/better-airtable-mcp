@@ -13,3 +13,4 @@ coverage.out
 frontend/node_modules
 frontend/.vite
 internal/approval/dist
+internal/approval/mcpapp

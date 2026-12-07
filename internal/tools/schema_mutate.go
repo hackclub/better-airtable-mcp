@@ -83,6 +83,7 @@ func NewSchemaMutateTool(runtime *Runtime) mcp.Tool {
 func (SchemaMutateTool) Definition() mcp.ToolDefinition {
 	return mcp.ToolDefinition{
 		Name: "manage_schema",
+		Meta: approvalAppToolMeta(),
 		Description: "Request a schema change (create or rename tables and fields), subject to human approval. " +
 			"Airtable's API cannot delete tables/fields or change a field's type; this tool will tell you so rather than fake it. " +
 			"System-computed field types (" + uncreatableFieldTypesList + ") cannot be created via the API either; requesting one strips it from the request with a warning, and it must be added by hand in the Airtable UI.",
