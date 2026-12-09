@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/hackclub/better-airtable-mcp/internal/approval"
@@ -154,12 +156,50 @@ func main() {
 		"listen_addr", cfg.ListenAddr(),
 		"mcp_url", cfg.MCPURL(),
 	)
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		logx.Event(context.Background(), "server", "server.serve_failed",
-			"error_kind", logx.ErrorKind(err),
-			"error_message", logx.ErrorPreview(err),
-			"fatal", true,
-		)
-		os.Exit(1)
+	server.RegisterOnShutdown(mcpHandler.CloseStreams)
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.ListenAndServe() }()
+
+	stop, cancelStop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancelStop()
+
+	select {
+	case err := <-serveErr:
+		if err != nil && err != http.ErrServerClosed {
+			logx.Event(context.Background(), "server", "server.serve_failed",
+				"error_kind", logx.ErrorKind(err),
+				"error_message", logx.ErrorPreview(err),
+				"fatal", true,
+			)
+			os.Exit(1)
+		}
+	case <-stop.Done():
+		shutdown(server, approvalService)
 	}
+}
+
+// shutdown stops accepting requests, then lets approved operations that are
+// still writing to Airtable finish, so a deploy does not cut a write in half.
+// Both steps are bounded to fit inside Kubernetes' default 30s grace period.
+func shutdown(server *http.Server, approvalService *approval.Service) {
+	ctx := context.Background()
+	logx.Event(ctx, "server", "server.shutdown_started")
+
+	httpCtx, cancelHTTP := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelHTTP()
+	if err := server.Shutdown(httpCtx); err != nil {
+		logx.Event(ctx, "server", "server.shutdown_http_timeout",
+			"error_kind", logx.ErrorKind(err),
+		)
+	}
+
+	drainCtx, cancelDrain := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelDrain()
+	if err := approvalService.Drain(drainCtx); err != nil {
+		logx.Event(ctx, "server", "server.shutdown_drain_timeout",
+			"error_kind", logx.ErrorKind(err),
+		)
+	}
+	logx.Event(ctx, "server", "server.shutdown_completed")
 }

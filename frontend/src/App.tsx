@@ -5,6 +5,7 @@ import { OperationSection, ResultPanel, SchemaResultPanel } from "./components/O
 import { SchemaOperationList } from "./components/SchemaPreview";
 import {
   BaseLink,
+  EXECUTING_POLL_MS,
   absoluteTime,
   countdownLabel,
   getOperationIDFromPath,
@@ -167,6 +168,9 @@ function ApprovalView({
             {statusLabel(operation.status)}
             {isPending && remaining !== "expired" ? ` · ${remaining} left` : ""}
           </span>
+          {operation.status === "executing" ? (
+            <span className="status-hint">Safe to close this tab</span>
+          ) : null}
         </div>
 
         <h1>{operation.summary}</h1>
@@ -328,6 +332,29 @@ export default function App({
       cancelled = true;
     };
   }, [fetchImpl, operationID]);
+
+  // Approve answers as soon as the approval is recorded; the Airtable writes
+  // finish in the background. Re-read until the operation settles.
+  const isExecuting = operation?.status === "executing";
+  useEffect(() => {
+    if (!operationID || !isExecuting) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void fetchImpl(`/api/operations/${operationID}`, { headers: { Accept: "application/json" } })
+        .then(async (response) => {
+          if (!response.ok) return;
+          const payload = (await response.json()) as OperationView;
+          if (!cancelled) setOperation(payload);
+        })
+        .catch(() => undefined);
+    }, EXECUTING_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [fetchImpl, operationID, isExecuting]);
 
   async function handleAction(action: "approve" | "reject") {
     if (!operationID) {

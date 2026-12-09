@@ -122,6 +122,31 @@ describe("App", () => {
     );
   });
 
+  it("shows applying changes right after approval, then the settled status", async () => {
+    const executing = makeOperation({ status: "executing", can_approve: false, can_reject: false });
+    const completed = makeOperation({
+      status: "completed",
+      can_approve: false,
+      can_reject: false,
+      result: { completed_batches: 1, updated_record_ids: ["rec1"] },
+    });
+    const responses = [makeOperation(), executing, executing, completed];
+    const fetchImpl = vi.fn(async () => {
+      const next = responses.length > 1 ? responses.shift()! : responses[0];
+      return { ok: true, json: async () => next } satisfies Partial<Response>;
+    });
+
+    render(<App pathname="/approve/op_123" fetchImpl={fetchImpl as unknown as typeof fetch} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+
+    expect(await screen.findByText("Applying changes")).toBeInTheDocument();
+    expect(screen.getByText("Safe to close this tab")).toBeInTheDocument();
+
+    await waitFor(() => expect(screen.getByText("Changes applied")).toBeInTheDocument(), { timeout: 3000 });
+    expect(screen.queryByText("Safe to close this tab")).not.toBeInTheDocument();
+    expect(fetchImpl).toHaveBeenCalledWith("/api/operations/op_123", expect.anything());
+  });
+
   it("posts rejections and renders the rejected status", async () => {
     const rejected = makeOperation({
       status: "rejected",

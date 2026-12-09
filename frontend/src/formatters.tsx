@@ -786,6 +786,10 @@ const STATUS_TONES: Record<OperationStatus, StatusTone> = {
   rejected: "danger",
 };
 
+// How often an approval view re-reads an operation while its Airtable
+// writes run in the background (status `executing`).
+export const EXECUTING_POLL_MS = 500;
+
 export function statusLabel(status: OperationStatus): string {
   return STATUS_LABELS[status] ?? status;
 }

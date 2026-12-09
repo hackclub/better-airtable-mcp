@@ -278,6 +278,10 @@ func TestMutateApprovalFlowOverMCP(t *testing.T) {
 	if err := json.Unmarshal(approveRecorder.Body.Bytes(), &approved); err != nil {
 		t.Fatalf("json.Unmarshal() returned error: %v", err)
 	}
+	if approved.Status != "executing" && approved.Status != "completed" {
+		t.Fatalf("expected approve to answer executing or completed, got %#v", approved)
+	}
+	approved = awaitSettledOperation(t, mux, operationID)
 	if approved.Status != "completed" {
 		t.Fatalf("expected approved operation to complete, got %#v", approved)
 	}
@@ -336,6 +340,9 @@ func TestConcurrentApproveExecutesMutationExactlyOnce(t *testing.T) {
 	}
 
 	var updateCalls atomic.Int32
+	// The Airtable write blocks until released, to show approve answers
+	// before the write finishes and Drain waits for it.
+	releaseWrite := make(chan struct{})
 	var recordsMu sync.Mutex
 	records := map[string]map[string]any{
 		"recProject1": {
@@ -379,6 +386,7 @@ func TestConcurrentApproveExecutesMutationExactlyOnce(t *testing.T) {
 			writeMCPJSON(t, w, map[string]any{"records": payload})
 		case r.URL.Path == "/v0/appProjects/tblProjects" && r.Method == http.MethodPatch:
 			updateCalls.Add(1)
+			<-releaseWrite
 			var request struct {
 				Records []struct {
 					ID     string         `json:"id"`
@@ -509,6 +517,33 @@ func TestConcurrentApproveExecutesMutationExactlyOnce(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("approve %d returned status %d", slot, code)
 		}
+	}
+
+	// Both approvals answered while the Airtable write is still blocked.
+	inFlight := httptest.NewRecorder()
+	mux.ServeHTTP(inFlight, httptest.NewRequest(http.MethodGet, "/api/operations/"+operationID, nil))
+	var inFlightView approval.OperationView
+	if err := json.Unmarshal(inFlight.Body.Bytes(), &inFlightView); err != nil {
+		t.Fatalf("json.Unmarshal() returned error: %v", err)
+	}
+	if inFlightView.Status != "executing" {
+		t.Fatalf("expected operation to be executing while the write is blocked, got %q", inFlightView.Status)
+	}
+
+	// Drain waits for the background write rather than returning early.
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancelShort()
+	if err := approvalService.Drain(shortCtx); err == nil {
+		t.Fatal("expected Drain to wait for the blocked write")
+	}
+	close(releaseWrite)
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelDrain()
+	if err := approvalService.Drain(drainCtx); err != nil {
+		t.Fatalf("Drain() returned error after the write was released: %v", err)
+	}
+	if settled := awaitSettledOperation(t, mux, operationID); settled.Status != "completed" {
+		t.Fatalf("expected operation to complete, got %#v", settled)
 	}
 	if got := updateCalls.Load(); got != 1 {
 		t.Fatalf("expected exactly one Airtable update call after concurrent approvals, got %d", got)
@@ -710,6 +745,12 @@ func TestMutateApprovalFlowLogsWithoutLeakingPayloadValues(t *testing.T) {
 	mux.ServeHTTP(approveRecorder, approveRequest)
 	if approveRecorder.Code != http.StatusOK {
 		t.Fatalf("expected approve to return 200, got %d: %s", approveRecorder.Code, approveRecorder.Body.String())
+	}
+	// Wait for the background execution to finish, including its logging.
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelDrain()
+	if err := approvalService.Drain(drainCtx); err != nil {
+		t.Fatalf("Drain() returned error: %v", err)
 	}
 
 	logText := output.String()
@@ -1099,6 +1140,10 @@ func TestMutateCreateRecordsAcceptsOriginalAirtableFieldNamesOverMCP(t *testing.
 	if err := json.Unmarshal(approveRecorder.Body.Bytes(), &approved); err != nil {
 		t.Fatalf("json.Unmarshal() returned error: %v", err)
 	}
+	if approved.Status != "executing" && approved.Status != "completed" {
+		t.Fatalf("expected approve to answer executing or completed, got %#v", approved)
+	}
+	approved = awaitSettledOperation(t, mux, operationID)
 	if approved.Status != "completed" {
 		t.Fatalf("expected approved operation to complete, got %#v", approved)
 	}
@@ -1482,6 +1527,32 @@ func ensureBaseSyncedForMutationTest(t *testing.T, runtime *tools.Runtime, userI
 	}
 	if _, err := runtime.SyncManager.EnsureBaseReady(context.Background(), userID, baseRef); err != nil {
 		t.Fatalf("runtime.SyncManager.EnsureBaseReady() returned error: %v", err)
+	}
+}
+
+// awaitSettledOperation polls an operation until it leaves `executing`, the
+// way the approval page does: approve answers once the operation is claimed
+// and the Airtable writes finish in the background.
+func awaitSettledOperation(t *testing.T, handler http.Handler, operationID string) approval.OperationView {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/operations/"+operationID, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("get operation %s: HTTP %d, %s", operationID, recorder.Code, recorder.Body.String())
+		}
+		var view approval.OperationView
+		if err := json.Unmarshal(recorder.Body.Bytes(), &view); err != nil {
+			t.Fatalf("json.Unmarshal() returned error: %v", err)
+		}
+		if view.Status != "executing" {
+			return view
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("operation %s still executing after 10s", operationID)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

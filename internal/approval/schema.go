@@ -16,8 +16,8 @@ import (
 // whole prepare. On timeout the old description is simply left blank.
 const schemaMetaFetchTimeout = 4 * time.Second
 
-// executeCriticalTimeout bounds the detached execute-and-record critical
-// section of an approved operation. A batch of Airtable writes can take a
+// executeCriticalTimeout bounds the background execute-and-record critical
+// section of an approved operation (see runExecution). A batch of Airtable writes can take a
 // while, so the cap is generous — it exists so the detached context cannot
 // hang forever.
 const executeCriticalTimeout = 5 * time.Minute
@@ -411,20 +411,27 @@ func (s *Service) approveSchemaMutation(ctx context.Context, operation db.Pendin
 
 	payload, err := decryptJSON[schemaPayload](s.cipher, operation.PayloadCiphertext)
 	if err != nil {
-		return OperationView{}, err
+		s.failClaimed(ctx, operation.ID, err)
+		return s.GetOperation(ctx, operation.ID)
 	}
 
-	// This operation now owns the `executing` state. Run the Airtable schema
-	// writes and the terminal status write under a detached, bounded context
-	// so a client disconnect cannot abort the mutation mid-flight or strand
-	// the operation in `executing`.
-	execCtx, cancelExec := context.WithTimeout(context.WithoutCancel(ctx), executeCriticalTimeout)
-	defer cancelExec()
+	// This operation now owns the `executing` state. The schema writes run
+	// in the background (see runExecution) so the approver gets an answer as
+	// soon as the approval is recorded.
+	s.runExecution(ctx, operation.ID, func(execCtx context.Context) {
+		s.executeSchemaMutation(execCtx, operation, payload)
+	})
+	return s.GetOperation(ctx, operation.ID)
+}
 
+// executeSchemaMutation runs an approved schema mutation's Airtable writes,
+// records the outcome, then re-syncs the base.
+func (s *Service) executeSchemaMutation(execCtx context.Context, operation db.PendingOperation, payload schemaPayload) {
 	result, status, errText := s.executeSchema(execCtx, operation.UserID, operation.ID, payload)
 	resultCiphertext, err := s.encryptJSON(result)
 	if err != nil {
-		return OperationView{}, err
+		s.failClaimed(execCtx, operation.ID, err)
+		return
 	}
 	resolvedAt := s.now().UTC()
 
@@ -433,10 +440,15 @@ func (s *Service) approveSchemaMutation(ctx context.Context, operation db.Pendin
 		errorPtr = &errText
 	}
 	if err := s.store.UpdatePendingOperationStatus(execCtx, operation.ID, status, resultCiphertext, errorPtr, &resolvedAt); err != nil {
-		return OperationView{}, err
+		logx.Event(execCtx, "approval", "approval.status_write_failed",
+			"approval_operation_id_hash", logx.ApprovalOperationIDHash(operation.ID),
+			"error_kind", logx.ErrorKind(err),
+			"error_message", logx.ErrorPreview(err),
+		)
+		return
 	}
 
-	logx.Event(ctx, "approval", "approval.schema_execute_completed",
+	logx.Event(execCtx, "approval", "approval.schema_execute_completed",
 		"approval_operation_id_hash", logx.ApprovalOperationIDHash(operation.ID),
 		"base_id", payload.BaseID,
 		"status", status,
@@ -448,10 +460,8 @@ func (s *Service) approveSchemaMutation(ctx context.Context, operation db.Pendin
 	// A schema change rebuilds the base's structure, so re-sync the whole base
 	// (a new table needs a new DuckDB table, renamed fields need new columns).
 	if s.syncManager != nil {
-		_ = s.syncManager.TriggerSync(ctx, operation.UserID, payload.BaseID)
+		_ = s.syncManager.TriggerSync(execCtx, operation.UserID, payload.BaseID)
 	}
-
-	return s.GetOperation(ctx, operation.ID)
 }
 
 func (s *Service) executeSchema(ctx context.Context, userID, operationID string, payload schemaPayload) (SchemaExecutionResult, string, string) {

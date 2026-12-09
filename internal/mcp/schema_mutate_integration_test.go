@@ -231,6 +231,7 @@ func TestSchemaMutateStripsUncreatableFieldsOverMCP(t *testing.T) {
 	if err := json.Unmarshal(approveRecorder.Body.Bytes(), &approved); err != nil {
 		t.Fatalf("json.Unmarshal() returned error: %v", err)
 	}
+	approved = awaitSettledOperation(t, mux, operationID)
 	if approved.Status != "completed" {
 		t.Fatalf("expected approved schema operation to complete, got %#v", approved)
 	}

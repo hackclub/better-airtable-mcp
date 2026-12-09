@@ -80,6 +80,33 @@ func TestHandlerToolsCallReturnsToolErrorResult(t *testing.T) {
 	}
 }
 
+func TestCloseStreamsEndsOpenSSEStreams(t *testing.T) {
+	handler := NewHandler("better-airtable-mcp", "0.1.0", nil)
+	sessionID := initializeSession(t, handler)
+	request := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+	request.Header.Set(SessionHeader, sessionID)
+	recorder := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(recorder, request)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("stream ended before CloseStreams")
+	case <-time.After(50 * time.Millisecond):
+	}
+	handler.CloseStreams()
+	handler.CloseStreams() // safe to call twice
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("expected CloseStreams to end the open SSE stream")
+	}
+}
+
 func TestHandlerGetMCPReturnsSSEStream(t *testing.T) {
 	handler := NewHandler("better-airtable-mcp", "0.1.0", nil)
 	handler.heartbeat = 10 * time.Millisecond

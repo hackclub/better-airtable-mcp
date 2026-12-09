@@ -239,7 +239,13 @@ func TestInlineApprovalFlowOverMCPApps(t *testing.T) {
 	}
 
 	// Approve inline: executes once against Airtable.
+	// Approve answers once the approval is claimed; the card re-reads the
+	// operation through get_operation until the background write settles.
 	approved := operationFromResult(t, appsSession.callTool("approve_operation", map[string]any{"operation_id": approveID}))
+	for deadline := time.Now().Add(10 * time.Second); approved.Status == "executing" && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		approved = operationFromResult(t, appsSession.callTool("get_operation", map[string]any{"operation_id": approveID}))
+	}
 	if approved.Status != "completed" || approved.Result == nil || len(approved.Result.UpdatedRecordIDs) != 1 {
 		t.Fatalf("expected the approved operation to complete, got %#v", approved)
 	}
