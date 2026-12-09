@@ -185,6 +185,13 @@ a:hover {
   flex: 0 0 auto;
 }
 
+/* Secondary text in a banner, e.g. "Safe to close this tab" while executing. */
+.status-banner .status-hint {
+  margin-left: auto;
+  font-weight: 400;
+  opacity: 0.85;
+}
+
 .status-banner.is-info {
   background: var(--c-blue-tint);
   border-color: transparent;

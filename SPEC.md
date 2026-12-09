@@ -907,6 +907,16 @@ The approval page is a small React/Vite app bundled into the Go binary via `embe
 - **Reject** button (red) — cancels the operation
 - Both require a single click (no second confirmation)
 
+**Approval is asynchronous.** `POST /api/operations/{id}/approve` answers as soon as the
+operation is claimed (status `executing`); the Airtable writes, the status write, and the
+read-cache refresh run in a background goroutine on a detached context bounded by the
+5-minute execution limit. While the status is `executing` the page shows "Applying
+changes" with "Safe to close this tab" and re-reads `GET /api/operations/{id}` every
+500ms until it settles. Closing the tab never affects the write. On SIGTERM the server
+ends open MCP SSE streams, stops accepting requests (up to 10s for in-flight ones), then
+waits up to 15s for background executions to finish before exiting, so a deploy does not
+cut a write in half. The total stays inside Kubernetes' 30s termination grace period.
+
 ### 5.3 MCP Debug Page
 
 The same embedded React/Vite bundle also exposes a lightweight MCP debugging page at `/debug`.
@@ -946,7 +956,7 @@ Hosts that implement MCP Apps (`io.modelcontextprotocol/ui`, protocol `2026-01-2
 | Tool | Purpose |
 |---|---|
 | `get_operation` | Full `OperationView` (the same JSON as `GET /api/operations/{id}`) under `structuredContent.operation` |
-| `approve_operation` | Approve and execute; returns the resulting view |
+| `approve_operation` | Approve; returns the view once claimed (usually `executing`) while the write runs in the background |
 | `reject_operation` | Reject; returns the resulting view |
 
 Rules:
@@ -957,7 +967,7 @@ Rules:
 **Card behavior (`frontend/src/mcp-app/`):**
 - Connects with `ui/initialize`, then `ui/notifications/initialized`; applies `hostContext.theme`, `hostContext.styles.variables`, and host fonts, with Airtable-palette fallbacks for light and dark.
 - On `ui/notifications/tool-result` with an `op_` operation ID it calls `get_operation` and renders the status badge with expiry countdown, summary, base, change type (create/update/delete records or schema change), any error, the same record diff / create / delete / schema previews as the approval page, and Approve / Reject buttons. A `sync_` result renders one status line; a staging error renders its message.
-- Approve/Reject update the card in place with the execution result or rejection, then send `ui/update-model-context` so the conversation learns the outcome; `check_operation` reports the same state.
+- Approve/Reject update the card in place. After Approve the card shows "Applying changes" and re-reads the operation with `get_operation` every 500ms until it leaves `executing`, then shows the result. It sends `ui/update-model-context` once the outcome is final (immediately for a rejection) so the conversation learns it; `check_operation` reports the same state.
 - **Open in browser** sends `ui/open-link` with the operation's `/approve/{operation_id}` URL. Airtable links in the preview open the same way.
 - Reports its height with `ui/notifications/size-changed` (ResizeObserver), and refreshes a pending operation when the view regains focus or reaches its expiry time.
 
@@ -1138,7 +1148,7 @@ CREATE TABLE oauth_clients (
 |---|---|---|
 | GET | `/approve/{operation_id}` | Serve approval page (React SPA) |
 | GET | `/api/operations/{operation_id}` | API: get operation details for the SPA |
-| POST | `/api/operations/{operation_id}/approve` | API: approve operation |
+| POST | `/api/operations/{operation_id}/approve` | API: approve operation; answers once claimed, writes run in the background (§5.2) |
 | POST | `/api/operations/{operation_id}/reject` | API: reject operation |
 
 ### 7.5 Debug

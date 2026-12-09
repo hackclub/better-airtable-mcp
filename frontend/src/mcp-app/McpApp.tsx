@@ -3,6 +3,7 @@ import { OperationSection, ResultPanel, SchemaResultPanel } from "../components/
 import { SchemaOperationList } from "../components/SchemaPreview";
 import {
   BaseLink,
+  EXECUTING_POLL_MS,
   ExternalLinkIcon,
   absoluteTime,
   countdownLabel,
@@ -114,6 +115,7 @@ function StatusBanner({ operation, now }: { operation: OperationView; now: Date 
         {statusLabel(operation.status)}
         {isPending && remaining !== "expired" ? ` · ${remaining} left` : ""}
       </span>
+      {operation.status === "executing" ? <span className="status-hint">Keeps going if you leave</span> : null}
     </div>
   );
 }
@@ -267,6 +269,8 @@ export function McpApp({ bridge }: { bridge: McpAppBridge }) {
   const [busy, setBusy] = useState<Action | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const operationIDRef = useRef<string>("");
+  // The action to report to the model once a background execution settles.
+  const settlingActionRef = useRef<Action | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
   const fail = useCallback((text: string) => {
@@ -404,6 +408,36 @@ export function McpApp({ bridge }: { bridge: McpAppBridge }) {
     };
   }, [pendingExpiresAt, load]);
 
+  // Approve answers as soon as the approval is recorded; the Airtable writes
+  // finish in the background. Re-read until the operation settles.
+  const executingID = operation?.status === "executing" ? operation.operation_id : "";
+  useEffect(() => {
+    if (!executingID) return;
+    const timer = window.setInterval(() => void load(executingID, true), EXECUTING_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [executingID, load]);
+
+  // Tell the model the outcome once it is final, not while still executing.
+  useEffect(() => {
+    const action = settlingActionRef.current;
+    if (!action || !operation || operation.status === "executing") return;
+    settlingActionRef.current = null;
+    if (operation.status === "completed") {
+      setNotice({ tone: "success", text: "You approved this request." });
+    }
+    reportToModel(action, operation);
+  }, [operation]);
+
+  function reportToModel(action: Action, current: OperationView) {
+    void bridge
+      .updateModelContext(modelContextSummary(action, current), {
+        operation_id: current.operation_id,
+        status: current.status,
+        action,
+      })
+      .catch(() => undefined);
+  }
+
   async function act(action: Action) {
     if (!operation) return;
     setBusy(action);
@@ -424,13 +458,11 @@ export function McpApp({ bridge }: { bridge: McpAppBridge }) {
           ? { tone: current.status === "completed" ? "success" : "neutral", text: "You approved this request." }
           : { tone: "neutral", text: "You rejected this request. Nothing was changed." },
       );
-      void bridge
-        .updateModelContext(modelContextSummary(action, current), {
-          operation_id: current.operation_id,
-          status: current.status,
-          action,
-        })
-        .catch(() => undefined);
+      if (current.status === "executing") {
+        settlingActionRef.current = action;
+      } else {
+        reportToModel(action, current);
+      }
     } catch (cause) {
       setNotice({
         tone: "danger",

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hackclub/better-airtable-mcp/internal/cryptoutil"
@@ -41,6 +42,10 @@ type Service struct {
 	baseURL     string
 	ttl         time.Duration
 	now         func() time.Time
+
+	// executions tracks approved operations still running in the
+	// background, so a graceful shutdown can let them finish (Drain).
+	executions sync.WaitGroup
 }
 
 type MutationRequest struct {
@@ -590,20 +595,81 @@ func (s *Service) Approve(ctx context.Context, operationID string) (OperationVie
 
 	payload, err := decryptJSON[pendingPayload](s.cipher, operation.PayloadCiphertext)
 	if err != nil {
-		return OperationView{}, err
+		s.failClaimed(ctx, operation.ID, err)
+		return s.GetOperation(ctx, operationID)
 	}
 
-	// This operation now owns the `executing` state. Run the Airtable writes
-	// and the terminal status write under a detached, bounded context so a
-	// client disconnect cannot abort the mutation mid-flight or strand the
-	// operation in `executing`.
-	execCtx, cancelExec := context.WithTimeout(context.WithoutCancel(ctx), executeCriticalTimeout)
-	defer cancelExec()
+	// This operation now owns the `executing` state. The Airtable writes run
+	// in the background, so the approver sees "Applying changes" as soon as
+	// the approval is recorded instead of waiting on the writes and the
+	// cache refresh that follows them.
+	s.runExecution(ctx, operation.ID, func(execCtx context.Context) {
+		s.executeRecordMutation(execCtx, operation, payload)
+	})
+	return s.GetOperation(ctx, operationID)
+}
 
+// runExecution runs an approved operation's execution in the background,
+// detached from the approving request and bounded by executeCriticalTimeout.
+// A panic marks the operation failed rather than leaving it in `executing`.
+func (s *Service) runExecution(ctx context.Context, operationID string, run func(execCtx context.Context)) {
+	execCtx, cancelExec := context.WithTimeout(context.WithoutCancel(ctx), executeCriticalTimeout)
+	s.executions.Add(1)
+	go func() {
+		defer s.executions.Done()
+		defer cancelExec()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				s.failClaimed(execCtx, operationID, fmt.Errorf("execution panicked: %v", recovered))
+			}
+		}()
+		run(execCtx)
+	}()
+}
+
+// failClaimed settles an operation this service claimed but could not run.
+func (s *Service) failClaimed(ctx context.Context, operationID string, cause error) {
+	errText := cause.Error()
+	resolvedAt := s.now().UTC()
+	if err := s.store.UpdatePendingOperationStatus(context.WithoutCancel(ctx), operationID, "failed", nil, &errText, &resolvedAt); err != nil {
+		logx.Event(ctx, "approval", "approval.status_write_failed",
+			"approval_operation_id_hash", logx.ApprovalOperationIDHash(operationID),
+			"error_kind", logx.ErrorKind(err),
+			"error_message", logx.ErrorPreview(err),
+		)
+	}
+	logx.Event(ctx, "approval", "approval.execute_failed",
+		"approval_operation_id_hash", logx.ApprovalOperationIDHash(operationID),
+		"error_kind", logx.ErrorKind(cause),
+		"error_message", logx.ErrorPreview(cause),
+	)
+}
+
+// Drain waits for background executions to finish, or for ctx to end.
+// Call it after the HTTP server has stopped accepting requests, so no new
+// execution can start while it waits.
+func (s *Service) Drain(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		s.executions.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// executeRecordMutation runs an approved record mutation's Airtable writes,
+// records the outcome, then refreshes the read cache.
+func (s *Service) executeRecordMutation(execCtx context.Context, operation db.PendingOperation, payload pendingPayload) {
 	result, status, errText := s.execute(execCtx, operation.UserID, operation.ID, payload)
 	resultCiphertext, err := s.encryptJSON(result)
 	if err != nil {
-		return OperationView{}, err
+		s.failClaimed(execCtx, operation.ID, err)
+		return
 	}
 	resolvedAt := s.now().UTC()
 
@@ -612,7 +678,14 @@ func (s *Service) Approve(ctx context.Context, operationID string) (OperationVie
 		errorPtr = &errText
 	}
 	if err := s.store.UpdatePendingOperationStatus(execCtx, operation.ID, status, resultCiphertext, errorPtr, &resolvedAt); err != nil {
-		return OperationView{}, err
+		// The writes happened but the outcome could not be recorded; the
+		// stale-executing sweep settles the row as failed later.
+		logx.Event(execCtx, "approval", "approval.status_write_failed",
+			"approval_operation_id_hash", logx.ApprovalOperationIDHash(operation.ID),
+			"error_kind", logx.ErrorKind(err),
+			"error_message", logx.ErrorPreview(err),
+		)
+		return
 	}
 	attrs := []any{
 		"approval_operation_id_hash", logx.ApprovalOperationIDHash(operation.ID),
@@ -631,7 +704,7 @@ func (s *Service) Approve(ctx context.Context, operationID string) (OperationVie
 			"error_message", logx.Truncate(logx.RedactString(errText), logx.MaxErrorPreviewLength),
 		)
 	}
-	logx.Event(ctx, "approval", "approval.execute_completed", attrs...)
+	logx.Event(execCtx, "approval", "approval.execute_completed", attrs...)
 
 	if s.syncManager != nil {
 		// Write what the mutation changed straight into the read cache, so
@@ -647,10 +720,8 @@ func (s *Service) Approve(ctx context.Context, operationID string) (OperationVie
 			written := result.written[tableID]
 			_ = s.syncManager.RefreshRecords(execCtx, operation.UserID, payload.BaseID, tableID, written.changed, written.deleted)
 		}
-		_ = s.syncManager.TriggerSync(ctx, operation.UserID, payload.BaseID)
+		_ = s.syncManager.TriggerSync(execCtx, operation.UserID, payload.BaseID)
 	}
-
-	return s.GetOperation(ctx, operationID)
 }
 
 func (s *Service) Reject(ctx context.Context, operationID string) (OperationView, error) {

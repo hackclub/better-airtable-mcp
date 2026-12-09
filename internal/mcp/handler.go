@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/hackclub/better-airtable-mcp/internal/httpx"
@@ -26,6 +27,11 @@ type Handler struct {
 	sessions      *SessionManager
 	heartbeat     time.Duration
 	toolTimeout   time.Duration
+
+	// streamsClosed is closed on shutdown so open SSE streams end instead of
+	// holding the server's graceful shutdown until its timeout.
+	streamsClosed    chan struct{}
+	closeStreamsOnce sync.Once
 }
 
 // DefaultToolCallTimeout bounds one tools/call. The ingress in front of the
@@ -96,11 +102,18 @@ func NewHandler(serverName, serverVersion string, tools []Tool, options ...Optio
 		sessions:      NewSessionManager(),
 		heartbeat:     25 * time.Second,
 		toolTimeout:   DefaultToolCallTimeout,
+		streamsClosed: make(chan struct{}),
 	}
 	for _, option := range options {
 		option(h)
 	}
 	return h
+}
+
+// CloseStreams ends every open SSE stream (clients reconnect to the next
+// server). Register it with http.Server.RegisterOnShutdown.
+func (h *Handler) CloseStreams() {
+	h.closeStreamsOnce.Do(func() { close(h.streamsClosed) })
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +164,8 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-h.streamsClosed:
 			return
 		case <-ticker.C:
 			_, _ = h.sessions.Touch(sessionID, ownerID)

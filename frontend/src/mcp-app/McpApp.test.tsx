@@ -227,6 +227,36 @@ describe("McpApp", () => {
     expect(context.structuredContent).toEqual({ operation_id: "op_123", status: "completed", action: "approve" });
   });
 
+  it("shows applying changes after approval and tells the model only once settled", async () => {
+    const executing = makeOperation({ status: "executing", can_approve: false, can_reject: false });
+    const completed = makeOperation({
+      status: "completed",
+      can_approve: false,
+      can_reject: false,
+      resolved_at: "2026-04-01T12:05:00Z",
+      result: { updated_record_ids: ["rec1"], completed_batches: 1 },
+    });
+    let reads = 0;
+    const host = await renderWithOperation((h) => {
+      h.tools.approve_operation = () => operationResult(executing);
+    });
+    host.tools.get_operation = () => operationResult(++reads < 2 ? executing : completed);
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    expect(await screen.findByText("Applying changes")).toBeInTheDocument();
+    expect(screen.getByText("Keeps going if you leave")).toBeInTheDocument();
+    expect(host.calls("ui/update-model-context")).toHaveLength(0);
+
+    await waitFor(() => expect(screen.getByText("Changes applied")).toBeInTheDocument(), { timeout: 3000 });
+    await waitFor(() => expect(host.calls("ui/update-model-context")).toHaveLength(1));
+    expect(host.calls("ui/update-model-context")[0].params.structuredContent).toEqual({
+      operation_id: "op_123",
+      status: "completed",
+      action: "approve",
+    });
+  });
+
   it("rejects inline", async () => {
     const host = await renderWithOperation((h) => {
       h.tools.reject_operation = () =>
